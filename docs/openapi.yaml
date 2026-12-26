@@ -1,0 +1,984 @@
+openapi: 3.1.0
+info:
+  title: FERRO Backend API
+  version: 1.0.0
+  description: >-
+    API REST para la tienda y panel administrativo de FERRO. Todos los montos
+    monetarios se expresan como enteros exactos en pesos colombianos (COP) y se
+    persisten como NUMERIC(14,0). Los pagos son contra entrega o transferencia
+    verificada manualmente por un administrador; no hay pasarela de pago ni se
+    solicitan datos bancarios al cliente.
+servers:
+  - url: http://127.0.0.1:3000
+    description: Desarrollo local
+tags:
+  - name: Salud
+  - name: Identidad
+  - name: Catálogo
+  - name: Pedidos
+  - name: Administración
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: ferro_session
+      description: Cookie HttpOnly con JWT de acceso de 15 minutos (SameSite=Lax, Secure en producción).
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: ferro_refresh
+      description: >-
+        Token opaco de 30 días, HttpOnly, Path=/api/auth, rotado en cada renovación.
+        En base de datos solo se guarda su hash SHA-256.
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: x-csrf-token
+      description: Token anti-CSRF doble-submit que debe coincidir con la cookie ferro_csrf en POST/PUT/PATCH/DELETE.
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [statusCode, message, code]
+      properties:
+        statusCode:
+          type: integer
+        message:
+          type: string
+        code:
+          type: string
+    Pagination:
+      type: object
+      required: [page, limit, total, totalPages]
+      properties:
+        page: { type: integer, minimum: 1 }
+        limit: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0 }
+        totalPages: { type: integer, minimum: 0 }
+    AuthenticatedIdentity:
+      type: object
+      required: [id, email, name, phone, role]
+      properties:
+        id: { type: string }
+        email: { type: string, format: email }
+        name: { type: [string, 'null'] }
+        phone: { type: [string, 'null'] }
+        role: { type: string, enum: [ADMINISTRADOR, CLIENTE] }
+    CredentialsRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 1, maxLength: 128 }
+    CustomerRegisterRequest:
+      type: object
+      required: [fullName, email, phone, password]
+      properties:
+        fullName: { type: string, maxLength: 100 }
+        email: { type: string, format: email }
+        phone: { type: string, maxLength: 30 }
+        password: { type: string, minLength: 8, maxLength: 128 }
+    CustomerProfileDto:
+      type: object
+      required: [id, email, name, fullName, phone, role]
+      properties:
+        id: { type: string }
+        email: { type: string, format: email }
+        name: { type: [string, 'null'] }
+        fullName: { type: string }
+        phone: { type: [string, 'null'] }
+        role: { type: string, enum: [CLIENTE] }
+        address: { type: [string, 'null'], maxLength: 300 }
+        city: { type: [string, 'null'], maxLength: 120 }
+    SessionDto:
+      type: object
+      required: [authenticated, user]
+      properties:
+        authenticated: { type: boolean }
+        user:
+          oneOf:
+            - $ref: '#/components/schemas/AuthenticatedIdentity'
+            - type: 'null'
+    PaymentStatus:
+      type: string
+      enum: [NOT_REQUIRED, PENDING_REVIEW, APPROVED, REJECTED]
+    PaymentAuditDto:
+      type: object
+      required: [action, adminName, reason, previousStatus, newStatus, createdAt]
+      properties:
+        action: { type: string, enum: [APPROVE, REJECT, CANCEL] }
+        adminName: { type: [string, 'null'] }
+        reason: { type: [string, 'null'] }
+        previousStatus: { $ref: '#/components/schemas/PaymentStatus' }
+        newStatus: { $ref: '#/components/schemas/PaymentStatus' }
+        createdAt: { type: string, format: date-time }
+    CategoryDto:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+    CategoryListItemDto:
+      allOf:
+        - $ref: '#/components/schemas/CategoryDto'
+        - type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              example: herramientas
+              description: Valor que se envía como categoryId al crear o editar productos y como filtro category.
+    ProductDto:
+      type: object
+      required: [id, name, category, categoryId, priceCop, stock, description, images, salesCount, lowStock, featured]
+      properties:
+        id: { type: string, example: '1' }
+        name: { type: string, example: 'Taladro percutor 650 W' }
+        category: { $ref: '#/components/schemas/CategoryDto' }
+        categoryId: { type: string, example: 'herramientas' }
+        priceCop: { type: integer, minimum: 1, example: 169900 }
+        originalPriceCop: { type: integer, minimum: 1, example: 189900 }
+        stock: { type: integer, minimum: 0, example: 4 }
+        description: { type: string }
+        images:
+          type: array
+          items:
+            type: object
+            required: [src, alt]
+            properties:
+              src: { type: string }
+              alt: { type: string }
+        salesCount: { type: integer, minimum: 0, example: 7 }
+        badge: { type: string, example: '-11%' }
+        lowStock: { type: boolean }
+        featured: { type: boolean }
+    ProductWriteRequest:
+      type: object
+      required: [name, categoryId, price, stock]
+      properties:
+        sku: { type: string, maxLength: 80 }
+        name: { type: string, maxLength: 180 }
+        categoryId: { type: string, maxLength: 100 }
+        price: { type: integer, minimum: 1, example: 169900, description: 'Precio actual o promocional en COP enteros.' }
+        originalPrice: { type: [integer, 'null'], minimum: 1, example: 189900, description: 'Precio regular opcional cuando existe oferta (debe ser mayor a price).' }
+        stock: { type: integer, minimum: 0, example: 10 }
+        description: { type: string }
+        images:
+          type: array
+          maxItems: 10
+          items:
+            oneOf:
+              - type: string
+              - type: object
+                required: [src]
+                properties:
+                  src: { type: string }
+                  alt: { type: string }
+    ProductUpdateRequest:
+      allOf:
+        - $ref: '#/components/schemas/ProductWriteRequest'
+        - type: object
+          required: [expectedStock]
+          properties:
+            expectedStock:
+              type: integer
+              minimum: 0
+              description: >-
+                Stock que el administrador veía al abrir el formulario. Si stock es igual,
+                el stock actual no se modifica; si difiere, solo se guarda cuando
+                expectedStock coincide con el stock actual.
+    OrderStatus:
+      type: string
+      enum: [NEW, IN_TRANSIT, DELIVERED, CANCELLED]
+    CreateOrderRequest:
+      type: object
+      required: [items, delivery, paymentMethod, idempotencyKey]
+      properties:
+        paymentMethod: { type: string, enum: [CASH_ON_DELIVERY, BANK_TRANSFER] }
+        idempotencyKey:
+          type: string
+          format: uuid
+          description: Reenviar la misma clave devuelve el pedido ya creado.
+        paymentProof:
+          type: object
+          description: Obligatorio en BANK_TRANSFER y no admitido en CASH_ON_DELIVERY. Máximo 3 MB (3145728 bytes).
+          required: [mimeType, dataBase64]
+          properties:
+            mimeType: { type: string, enum: [image/jpeg, image/png, image/webp] }
+            dataBase64: { type: string, format: byte, description: 'Base64 sin prefijo data:.' }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            required: [productId, quantity]
+            properties:
+              productId: { type: string, example: '1' }
+              quantity: { type: integer, minimum: 1, example: 2 }
+        delivery:
+          type: object
+          required: [fullName, phone, address, city]
+          properties:
+            fullName: { type: string, maxLength: 160 }
+            phone: { type: string, maxLength: 32 }
+            address: { type: string, maxLength: 300 }
+            city: { type: string, maxLength: 120 }
+            notes: { type: string, maxLength: 500 }
+    OrderLineDto:
+      type: object
+      required: [productId, sku, name, quantity, regularPriceCop, unitPriceCop, discountCop, lineTotalCop]
+      properties:
+        productId: { type: string }
+        sku: { type: string }
+        name: { type: string }
+        quantity: { type: integer, minimum: 1 }
+        regularPriceCop: { type: integer, minimum: 0, example: 189900 }
+        unitPriceCop: { type: integer, minimum: 0, example: 169900 }
+        discountCop: { type: integer, minimum: 0, example: 20000 }
+        lineTotalCop: { type: integer, minimum: 0, example: 169900 }
+    OrderHistoryDto:
+      type: object
+      required: [id, previousStatus, status, actorType, actorId, note, dateIso]
+      properties:
+        id: { type: string }
+        previousStatus:
+          oneOf:
+            - $ref: '#/components/schemas/OrderStatus'
+            - type: 'null'
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        actorType: { type: string, enum: [ADMINISTRADOR, CLIENTE] }
+        actorId: { type: [string, 'null'] }
+        note: { type: [string, 'null'] }
+        dateIso: { type: string, format: date-time }
+    OrderDto:
+      type: object
+      required: [id, orderNumber, status, currency, subtotalCop, discountCop, totalCop, customer, delivery, items, history, createdAtIso, updatedAtIso, paymentMethod, paymentStatus, rejectionReason]
+      properties:
+        paymentMethod: { type: string, enum: [CASH_ON_DELIVERY, BANK_TRANSFER] }
+        paymentStatus: { $ref: '#/components/schemas/PaymentStatus' }
+        rejectionReason: { type: [string, 'null'] }
+        paymentProofUrl: { type: [string, 'null'], description: Solo ADMINISTRADOR. }
+        paymentAudit:
+          type: array
+          description: Solo ADMINISTRADOR.
+          items: { $ref: '#/components/schemas/PaymentAuditDto' }
+        id: { type: string }
+        orderNumber: { type: string, example: 'FER-20261222-A1B2C3D4' }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        currency: { type: string, enum: [COP] }
+        subtotalCop: { type: integer, minimum: 0, example: 205700 }
+        discountCop: { type: integer, minimum: 0, example: 20000 }
+        totalCop: { type: integer, minimum: 0, example: 185700 }
+        customer:
+          type: object
+          required: [id, name, email, phone]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            email: { type: string, format: email }
+            phone: { type: string }
+        delivery:
+          type: object
+          required: [fullName, phone, address, city, notes]
+          properties:
+            fullName: { type: string }
+            phone: { type: string }
+            address: { type: string }
+            city: { type: string }
+            notes: { type: [string, 'null'] }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderLineDto' }
+        history:
+          type: array
+          items: { $ref: '#/components/schemas/OrderHistoryDto' }
+        createdAtIso: { type: string, format: date-time }
+        updatedAtIso: { type: string, format: date-time }
+    AdminProfileDto:
+      type: object
+      required: [id, fullName, name, email, phone, role, avatarInitials]
+      properties:
+        id: { type: string }
+        fullName: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string }
+        role: { type: string, enum: [ADMINISTRADOR] }
+        avatarInitials: { type: string }
+    AdminSettingsDto:
+      type: object
+      required: [currency, lowStockThreshold, lowStockAlertsEnabled, storeName, contactEmail, deliveryDays, notifications, minimumDiscountBadge]
+      properties:
+        currency: { type: string, enum: [COP] }
+        lowStockThreshold: { type: integer, minimum: 1 }
+        lowStockAlertsEnabled: { type: boolean }
+        storeName: { type: string }
+        contactEmail: { type: string }
+        deliveryDays: { type: integer, minimum: 0 }
+        notifications:
+          type: object
+          required: [newOrders, cancelledOrders, lowStock]
+          properties:
+            newOrders: { type: boolean }
+            cancelledOrders: { type: boolean }
+            lowStock: { type: boolean }
+        minimumDiscountBadge: { type: integer, minimum: 0, maximum: 100 }
+    AdminDashboardDto:
+      type: object
+      required: [range, currency, valueMetricLabel, includesPaidSettlement, ordersByStatus, totalOrders, activeProductsCount, nonCancelledOrdersValueCop, series, topProducts, lowStockAlerts, settings]
+      properties:
+        range: { type: string, enum: [7d, 30d, 1y] }
+        currency: { type: string, enum: [COP] }
+        valueMetricLabel:
+          type: string
+          example: 'Valor de pedidos no cancelados (no representa pagos cobrados)'
+        includesPaidSettlement:
+          type: boolean
+          enum: [false]
+        ordersByStatus:
+          type: object
+          required: [NEW, IN_TRANSIT, DELIVERED, CANCELLED]
+          properties:
+            NEW: { type: integer }
+            IN_TRANSIT: { type: integer }
+            DELIVERED: { type: integer }
+            CANCELLED: { type: integer }
+        totalOrders: { type: integer }
+        activeProductsCount: { type: integer }
+        nonCancelledOrdersValueCop: { type: integer, example: 557100 }
+        series:
+          type: array
+          items:
+            type: object
+            required: [label, ordersCount, orderValueCop]
+            properties:
+              label: { type: string }
+              ordersCount: { type: integer }
+              orderValueCop: { type: integer }
+        topProducts:
+          type: array
+          items:
+            type: object
+            required: [productId, sku, name, unitsSold, orderValueCop]
+            properties:
+              productId: { type: string }
+              sku: { type: string }
+              name: { type: string }
+              unitsSold: { type: integer }
+              orderValueCop: { type: integer }
+        lowStockAlerts:
+          type: array
+          items:
+            type: object
+            required: [productId, sku, name, stock, threshold]
+            properties:
+              productId: { type: string }
+              sku: { type: string }
+              name: { type: string }
+              stock: { type: integer }
+              threshold: { type: integer }
+        settings:
+          type: object
+          required: [lowStockThreshold, lowStockAlertsEnabled, minimumDiscountBadge]
+          properties:
+            lowStockThreshold: { type: integer }
+            lowStockAlertsEnabled: { type: boolean }
+            minimumDiscountBadge: { type: integer }
+  responses:
+    ValidationError:
+      description: Error de validación de entrada.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    UnauthorizedError:
+      description: Sesión ausente, inválida, vencida o credenciales incorrectas.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    ForbiddenError:
+      description: Rol insuficiente, origen CORS no permitido o fallo anti-CSRF.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    NotFoundError:
+      description: Recurso no encontrado (o pedido ajeno para rol CLIENTE).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    ConflictError:
+      description: Conflicto de dominio (correo/SKU duplicado, stock insuficiente o transición inválida).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+paths:
+  /health:
+    get:
+      tags: [Salud]
+      summary: Verifica disponibilidad del proceso HTTP.
+      responses:
+        '200':
+          description: Servicio activo.
+  /api/auth/csrf:
+    get:
+      tags: [Identidad]
+      summary: Entrega token anti-CSRF doble-submit y cookie HttpOnly.
+      responses:
+        '200':
+          description: Token CSRF emitido.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [csrfToken]
+                properties:
+                  csrfToken: { type: string }
+  /api/auth/session:
+    get:
+      tags: [Identidad]
+      summary: Consulta la sesión autenticada actual.
+      security: [{ sessionCookie: [] }, {}]
+      responses:
+        '200':
+          description: Sesión activa, o authenticated=false y user=null para visitantes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionDto' }
+        '401':
+          description: >-
+            ACCESS_TOKEN_EXPIRED. El acceso venció pero el refresco sigue vigente:
+            llamar a POST /api/auth/refresh y reintentar.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /api/auth/refresh:
+    post:
+      tags: [Identidad]
+      summary: Renueva el acceso y rota el token de refresco.
+      description: >-
+        Reutilizar un token ya rotado revoca toda la sesión, salvo un margen de 10 s
+        en el que solo se entrega un nuevo acceso.
+      security: [{ refreshCookie: [], csrfHeader: [] }]
+      responses:
+        '200':
+          description: Sesión renovada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionDto' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+  /api/auth/login:
+    post:
+      tags: [Identidad]
+      summary: Inicio de sesión administrativo (no existe registro público de administradores).
+      security: [{ csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CredentialsRequest' }
+      responses:
+        '200':
+          description: Sesión administrativa creada con cookie HttpOnly.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthenticatedIdentity' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+  /api/auth/customer/register:
+    post:
+      tags: [Identidad]
+      summary: Registra una cuenta de cliente e inicia sesión.
+      security: [{ csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CustomerRegisterRequest' }
+      responses:
+        '200':
+          description: Cliente creado y autenticado (sin contraseña ni hash).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthenticatedIdentity' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /api/auth/customer/login:
+    post:
+      tags: [Identidad]
+      summary: Inicio de sesión para clientes.
+      security: [{ csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CredentialsRequest' }
+      responses:
+        '200':
+          description: Sesión de cliente creada con cookie HttpOnly.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthenticatedIdentity' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+  /api/auth/logout:
+    post:
+      tags: [Identidad]
+      summary: Revoca el refresco y limpia las cookies de acceso, refresco y CSRF.
+      security: [{ csrfHeader: [] }]
+      responses:
+        '200': { description: Sesión cerrada. }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+  /api/customer/profile:
+    get:
+      tags: [Identidad]
+      summary: Consulta el perfil del cliente autenticado.
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: Perfil de cliente.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerProfileDto' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+    put:
+      tags: [Identidad]
+      summary: Actualiza el perfil del cliente autenticado.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, email, phone]
+              properties:
+                fullName: { type: string }
+                email: { type: string, format: email }
+                phone: { type: string }
+                address: { type: [string, 'null'], maxLength: 300, description: Omitir conserva el valor; vacío o null lo borra. }
+                city: { type: [string, 'null'], maxLength: 120, description: Omitir conserva el valor; vacío o null lo borra. }
+      responses:
+        '200':
+          description: Perfil actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerProfileDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /api/categories:
+    get:
+      tags: [Catálogo]
+      summary: Lista las categorías activas.
+      responses:
+        '200':
+          description: Categorías activas ordenadas por nombre.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/CategoryListItemDto' }
+  /api/products:
+    get:
+      tags: [Catálogo]
+      summary: Consulta paginada del catálogo con filtros combinables.
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 120 }
+        - name: category
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: offersOnly
+          in: query
+          schema: { type: boolean, default: false }
+        - name: lowStockOnly
+          in: query
+          schema: { type: boolean, default: false }
+        - name: sort
+          in: query
+          description: Ordena por unidades vendidas (pedidos no cancelados) antes de paginar.
+          schema: { type: string, enum: [bestSellers] }
+        - name: ids
+          in: query
+          description: Hasta 100 identificadores separados por comas. Sigue aplicando limit.
+          schema: { type: string, example: '1,2' }
+      responses:
+        '200':
+          description: Página de productos activos.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, pagination]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProductDto' }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [Catálogo]
+      summary: Crea un producto (solo ADMINISTRADOR).
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductWriteRequest' }
+      responses:
+        '201':
+          description: Producto creado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProductDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /api/products/featured-offers:
+    get:
+      tags: [Catálogo]
+      summary: Lista productos activos en oferta cuyo descuento cumple el umbral global.
+      responses:
+        '200':
+          description: Ofertas destacadas vigentes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProductDto' }
+  /api/products/{id}:
+    put:
+      tags: [Catálogo]
+      summary: Actualiza un producto existente (solo ADMINISTRADOR).
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProductUpdateRequest' }
+      responses:
+        '200':
+          description: Producto actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProductDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+        '409':
+          description: STOCK_CHANGED (el stock cambió; no se guarda nada) o SKU_ALREADY_EXISTS.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    delete:
+      tags: [Catálogo]
+      summary: Retira lógicamente un producto preservando líneas históricas (solo ADMINISTRADOR).
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Producto retirado. }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+  /api/orders:
+    post:
+      tags: [Pedidos]
+      summary: Crea un pedido autenticado (CLIENTE), calculando precios en servidor y descontando stock atómicamente.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrderRequest' }
+      responses:
+        '201':
+          description: Pedido creado en estado NEW, o el ya existente para la misma idempotencyKey.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+        '413':
+          description: Cuerpo mayor a 4,5 MB (BODY_TOO_LARGE) o comprobante mayor a 3 MB (PAYMENT_PROOF_TOO_LARGE).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    get:
+      tags: [Pedidos]
+      summary: Lista pedidos paginados (todos para ADMINISTRADOR, propios para CLIENTE).
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/OrderStatus' }
+        - name: paymentStatus
+          in: query
+          schema: { $ref: '#/components/schemas/PaymentStatus' }
+      responses:
+        '200':
+          description: Página de pedidos autorizados.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, pagination]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/OrderDto' }
+                  pagination: { $ref: '#/components/schemas/Pagination' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+  /api/orders/{id}:
+    get:
+      tags: [Pedidos]
+      summary: Obtiene detalle e historial cronológico de un pedido. Para CLIENTE responde 404 si pertenece a otro cliente.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Detalle del pedido.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+  /api/orders/{id}/payment-proof:
+    get:
+      tags: [Pedidos]
+      summary: Descarga la foto de la transferencia (solo ADMINISTRADOR).
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Imagen binaria con nosniff y Cache-Control no-store.
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+  /api/orders/{id}/payment-decision:
+    post:
+      tags: [Pedidos]
+      summary: Aprueba o rechaza una transferencia pendiente (solo ADMINISTRADOR).
+      description: Rechazar cancela el pedido, repone stock y exige motivo. Cada decisión queda auditada.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVE, REJECT] }
+                reason: { type: [string, 'null'], maxLength: 500, description: Obligatorio en REJECT. }
+      responses:
+        '200':
+          description: Pedido actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /api/orders/{id}/status:
+    patch:
+      tags: [Pedidos]
+      summary: Cambia el estado siguiendo NEW -> IN_TRANSIT|CANCELLED, IN_TRANSIT -> DELIVERED (solo ADMINISTRADOR).
+      description: >-
+        Cancelar un pedido NEW repone las cantidades reservadas una sola vez dentro de la misma transacción.
+        No se despacha con pago PENDING_REVIEW o REJECTED (PAYMENT_NOT_APPROVED). Cancelar con pago
+        pendiente lo marca REJECTED y lo audita como CANCEL.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: '#/components/schemas/OrderStatus' }
+                note: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Estado actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /api/admin/profile:
+    get:
+      tags: [Administración]
+      summary: Consulta perfil del administrador autenticado.
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: Perfil administrativo.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminProfileDto' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+    put:
+      tags: [Administración]
+      summary: Actualiza perfil del administrador autenticado.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, email]
+              properties:
+                fullName: { type: string }
+                email: { type: string, format: email }
+                phone: { type: string }
+      responses:
+        '200':
+          description: Perfil actualizado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminProfileDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+        '409': { $ref: '#/components/responses/ConflictError' }
+  /api/admin/profile/password:
+    patch:
+      tags: [Administración]
+      summary: Cambia la contraseña administrativa verificando la actual.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 8, maxLength: 128 }
+                nextPassword: { type: string, minLength: 8, maxLength: 128, description: 'Alias soportado por el cliente actual.' }
+      responses:
+        '200': { description: Contraseña actualizada. }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+  /api/admin/settings:
+    get:
+      tags: [Administración]
+      summary: Consulta la configuración global única de la tienda.
+      security: [{ sessionCookie: [] }]
+      responses:
+        '200':
+          description: Configuración global.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminSettingsDto' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+    put:
+      tags: [Administración]
+      summary: Actualiza la configuración global única de la tienda.
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminSettingsDto' }
+      responses:
+        '200':
+          description: Configuración actualizada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminSettingsDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }
+  /api/admin/dashboard:
+    get:
+      tags: [Administración]
+      summary: Métricas del dashboard para 7d, 30d o 1y.
+      description: >-
+        El valor agregado corresponde exclusivamente al valor de pedidos no cancelados
+        y NO representa dinero cobrado o liquidado.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: [7d, 30d, 1y], default: 30d }
+      responses:
+        '200':
+          description: Resumen de indicadores del dashboard.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminDashboardDto' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '403': { $ref: '#/components/responses/ForbiddenError' }

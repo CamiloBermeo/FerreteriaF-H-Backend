@@ -1,0 +1,250 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EstadoPedido {
+  NEW
+  IN_TRANSIT
+  DELIVERED
+  CANCELLED
+
+  @@map("estado_pedido")
+}
+
+enum TipoResponsable {
+  ADMINISTRADOR
+  CLIENTE
+
+  @@map("tipo_responsable")
+}
+
+enum MetodoPago {
+  CASH_ON_DELIVERY
+  BANK_TRANSFER
+
+  @@map("metodo_pago")
+}
+
+enum EstadoPago {
+  NOT_REQUIRED
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+
+  @@map("estado_pago")
+}
+
+enum AccionPago {
+  APPROVE
+  REJECT
+  CANCEL
+
+  @@map("accion_pago")
+}
+
+model Categoria {
+  id              Int        @id @default(autoincrement())
+  nombre          String     @db.VarChar(100)
+  codigo          String     @unique @db.VarChar(100)
+  descripcion     String?    @db.VarChar(500)
+  activa          Boolean    @default(true)
+  fechaCreacion      DateTime   @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  fechaActualizacion DateTime   @updatedAt @map("fecha_actualizacion") @db.Timestamptz(3)
+  productos       Producto[]
+
+  @@index([activa, nombre], map: "categoria_activa_nombre_idx")
+  @@map("categorias")
+}
+
+model Producto {
+  id                 Int           @id @default(autoincrement())
+  sku                String        @unique @db.VarChar(80)
+  codigo             String        @unique @db.VarChar(120)
+  nombre             String        @db.VarChar(180)
+  descripcion        String?       @db.Text
+  precioLista        Decimal       @map("precio_regular_cop") @db.Decimal(14, 0)
+  precioOferta       Decimal?      @map("precio_oferta_cop") @db.Decimal(14, 0)
+  stock              Int           @default(0)
+  destacado          Boolean       @default(false)
+  activo             Boolean       @default(true)
+  imagenUrl          String?       @map("imagen_url") @db.VarChar(2048)
+  categoriaId        Int           @map("categoria_id")
+  fechaCreacion      DateTime      @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  fechaActualizacion DateTime      @updatedAt @map("fecha_actualizacion") @db.Timestamptz(3)
+  categoria          Categoria     @relation(fields: [categoriaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  lineasPedido       LineaPedido[]
+
+  @@index([activo, categoriaId, nombre], map: "producto_activo_categoria_nombre_idx")
+  @@index([activo, destacado, fechaActualizacion], map: "producto_activo_destacado_actualizacion_idx")
+  @@map("productos")
+}
+
+model Administrador {
+  id                 Int               @id @default(autoincrement())
+  nombre             String            @db.VarChar(160)
+  correo             String            @unique @db.VarChar(254)
+  telefono           String?           @db.VarChar(32)
+  hashContrasena     String            @map("hash_contrasena") @db.VarChar(255)
+  activo             Boolean           @default(true)
+  fechaCreacion      DateTime          @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  fechaActualizacion DateTime          @updatedAt @map("fecha_actualizacion") @db.Timestamptz(3)
+  historialPedido    HistorialPedido[] @relation("HistorialAdministrador")
+  auditoriaPagos     AuditoriaPago[]
+  sesionesRefresco   SesionRefresco[]
+
+  @@map("administradores")
+}
+
+model Cliente {
+  id                 Int               @id @default(autoincrement())
+  nombre             String            @db.VarChar(160)
+  correo             String            @unique @db.VarChar(254)
+  telefono           String            @db.VarChar(32)
+  direccion          String?           @db.VarChar(300)
+  ciudad             String?           @db.VarChar(120)
+  hashContrasena     String            @map("hash_contrasena") @db.VarChar(255)
+  activo             Boolean           @default(true)
+  fechaCreacion      DateTime          @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  fechaActualizacion DateTime          @updatedAt @map("fecha_actualizacion") @db.Timestamptz(3)
+  pedidos            Pedido[]
+  historialPedido    HistorialPedido[] @relation("HistorialCliente")
+  auditoriaPagos     AuditoriaPago[]
+  sesionesRefresco   SesionRefresco[]
+
+  @@map("clientes")
+}
+
+model Pedido {
+  id                 Int               @id @default(autoincrement())
+  numero             String            @unique @db.VarChar(40)
+  clienteId          Int               @map("cliente_id")
+  estado             EstadoPedido      @default(NEW)
+  subtotalCop        Decimal           @map("subtotal_cop") @db.Decimal(14, 0)
+  descuentoCop       Decimal           @default(0) @map("descuento_total_cop") @db.Decimal(14, 0)
+  totalCop           Decimal           @map("total_cop") @db.Decimal(14, 0)
+  nombreCliente      String            @map("nombre_cliente") @db.VarChar(160)
+  correoCliente      String            @map("correo_cliente") @db.VarChar(254)
+  telefonoCliente    String            @map("telefono_cliente") @db.VarChar(32)
+  nombreEntrega      String            @map("nombre_entrega") @db.VarChar(160)
+  telefonoEntrega    String            @map("telefono_entrega") @db.VarChar(32)
+  direccionEntrega   String            @map("direccion_entrega") @db.VarChar(300)
+  ciudadEntrega      String            @map("ciudad_entrega") @db.VarChar(120)
+  notasEntrega       String?           @map("notas_entrega") @db.VarChar(500)
+  metodoPago         MetodoPago        @default(CASH_ON_DELIVERY) @map("metodo_pago")
+  estadoPago         EstadoPago        @default(NOT_REQUIRED) @map("estado_pago")
+  rutaComprobante    String?           @map("ruta_comprobante") @db.VarChar(255)
+  claveIdempotencia  String?           @map("clave_idempotencia") @db.Uuid
+  fechaCreacion      DateTime          @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  fechaActualizacion DateTime          @updatedAt @map("fecha_actualizacion") @db.Timestamptz(3)
+  cliente            Cliente           @relation(fields: [clienteId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  lineas             LineaPedido[]
+  historial          HistorialPedido[]
+  auditoriaPagos     AuditoriaPago[]
+
+  @@index([clienteId, fechaCreacion], map: "pedido_cliente_fecha_idx")
+  @@index([estado, fechaCreacion], map: "pedido_estado_fecha_idx")
+  @@index([estadoPago, fechaCreacion], map: "pedido_estado_pago_fecha_idx")
+  @@unique([clienteId, claveIdempotencia], map: "pedido_cliente_idempotencia_key")
+  @@map("pedidos")
+}
+
+model LineaPedido {
+  id                  Int      @id @default(autoincrement())
+  pedidoId            Int      @map("pedido_id")
+  productoId          Int      @map("producto_id")
+  nombreProducto      String   @map("nombre_producto_snapshot") @db.VarChar(180)
+  skuProducto         String   @map("sku_producto_snapshot") @db.VarChar(80)
+  cantidad            Int
+  precioReferenciaCop Decimal  @map("precio_regular_snapshot_cop") @db.Decimal(14, 0)
+  precioUnitarioCop   Decimal  @map("precio_unitario_cop") @db.Decimal(14, 0)
+  descuentoLineaCop   Decimal  @default(0) @map("descuento_linea_cop") @db.Decimal(14, 0)
+  totalLineaCop       Decimal  @map("total_linea_cop") @db.Decimal(14, 0)
+  fechaCreacion       DateTime @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  pedido              Pedido   @relation(fields: [pedidoId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  producto            Producto @relation(fields: [productoId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([pedidoId], map: "linea_pedido_pedido_idx")
+  @@index([productoId], map: "linea_pedido_producto_idx")
+  @@map("lineas_pedido")
+}
+
+model HistorialPedido {
+  id                       Int              @id @default(autoincrement())
+  pedidoId                 Int              @map("pedido_id")
+  estadoAnterior           EstadoPedido?    @map("estado_anterior")
+  estadoNuevo              EstadoPedido     @map("estado_nuevo")
+  tipoResponsable            TipoResponsable  @map("tipo_responsable")
+  responsableAdministradorId Int?             @map("responsable_administrador_id")
+  responsableClienteId       Int?             @map("responsable_cliente_id")
+  nota                     String?          @db.VarChar(500)
+  fecha                    DateTime         @default(now()) @map("fecha_cambio") @db.Timestamptz(3)
+  pedido                   Pedido           @relation(fields: [pedidoId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  responsableAdministrador Administrador?   @relation("HistorialAdministrador", fields: [responsableAdministradorId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  responsableCliente       Cliente?         @relation("HistorialCliente", fields: [responsableClienteId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([pedidoId, fecha], map: "historial_pedido_fecha_idx")
+  @@map("historial_pedidos")
+}
+
+model AuditoriaPago {
+  id                         Int             @id @default(autoincrement())
+  pedidoId                   Int             @map("pedido_id")
+  accion                     AccionPago
+  tipoResponsable            TipoResponsable @map("tipo_responsable")
+  responsableAdministradorId Int?            @map("responsable_administrador_id")
+  responsableClienteId       Int?            @map("responsable_cliente_id")
+  motivo                     String?         @db.VarChar(500)
+  estadoPagoAnterior         EstadoPago      @map("estado_pago_anterior")
+  estadoPagoNuevo            EstadoPago      @map("estado_pago_nuevo")
+  fecha                      DateTime        @default(now()) @map("fecha_registro") @db.Timestamptz(3)
+  pedido                     Pedido          @relation(fields: [pedidoId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  responsableAdministrador   Administrador?  @relation(fields: [responsableAdministradorId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  responsableCliente         Cliente?        @relation(fields: [responsableClienteId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([pedidoId, fecha], map: "auditoria_pago_pedido_fecha_idx")
+  @@map("auditoria_pagos")
+}
+
+model SesionRefresco {
+  id              Int             @id @default(autoincrement())
+  rol             TipoResponsable
+  administradorId Int?            @map("administrador_id")
+  clienteId       Int?            @map("cliente_id")
+  familia         String          @db.Uuid
+  hashToken       String          @unique @map("hash_token") @db.VarChar(64)
+  fechaExpiracion DateTime        @map("fecha_expiracion") @db.Timestamptz(3)
+  fechaReemplazo  DateTime?       @map("fecha_reemplazo") @db.Timestamptz(3)
+  fechaRevocacion DateTime?       @map("fecha_revocacion") @db.Timestamptz(3)
+  fechaCreacion   DateTime        @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  administrador   Administrador?  @relation(fields: [administradorId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  cliente         Cliente?        @relation(fields: [clienteId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([familia], map: "sesion_refresco_familia_idx")
+  @@index([administradorId], map: "sesion_refresco_administrador_idx")
+  @@index([clienteId], map: "sesion_refresco_cliente_idx")
+  @@map("sesiones_refresco")
+}
+
+model Configuracion {
+  id                       Int      @id @default(autoincrement())
+  clave                    String   @unique @default("global") @db.VarChar(40)
+  moneda                   String   @default("COP") @db.VarChar(3)
+  umbralStockBajo          Int      @default(5) @map("umbral_stock_bajo")
+  alertasStockHabilitadas  Boolean  @default(true) @map("alertas_stock_habilitadas")
+  descuentoMinimoInsignia  Int      @default(2) @map("descuento_minimo_insignia")
+  nombreTienda             String   @default("FERRO") @map("nombre_tienda") @db.VarChar(120)
+  correoContacto           String?  @map("correo_contacto") @db.VarChar(254)
+  diasEntrega              Int      @default(3) @map("dias_entrega")
+  notificarPedidosNuevos   Boolean  @default(true) @map("notificar_pedidos_nuevos")
+  notificarPedidosCancelados Boolean @default(true) @map("notificar_pedidos_cancelados")
+  notificarStockBajo       Boolean  @default(true) @map("notificar_stock_bajo")
+  fechaCreacion            DateTime @default(now()) @map("fecha_creacion") @db.Timestamptz(3)
+  fechaActualizacion       DateTime @updatedAt @map("fecha_actualizacion") @db.Timestamptz(3)
+
+  @@map("configuracion")
+}

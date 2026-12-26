@@ -1,0 +1,36 @@
+{
+  "name": "ferro-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "dev": "npm run build && node dist/server.js",
+    "test": "npm run build && node --test",
+    "test:coverage": "npm run build && npx c8 --reporter=text --check-coverage --lines 85 node --test",
+    "test:integration": "npm run build && node scripts/smoke-integration.mjs && node scripts/integration-pagos.mjs",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:seed": "tsx prisma/seed.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.14.0",
+    "c8": "12.0.0",
+    "prisma": "6.19.3",
+    "tsx": "4.23.16",
+    "typescript": "5.8.3"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "argon2": "0.45.3",
+    "jose": "6.3.1"
+  },
+  "prisma": {
+    "seed": "tsx prisma/seed.ts"
+  }
+}
